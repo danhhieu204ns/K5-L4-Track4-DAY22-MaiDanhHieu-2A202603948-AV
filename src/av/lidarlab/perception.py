@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import deque
 
 import numpy as np
 
@@ -107,8 +108,33 @@ def dbscan(xyz, mask, eps=0.5, min_pts=4, min_cluster=5):
     fewer than ``min_cluster`` points. Neighbour search: ``Grid2D(xs, ys, cell=eps)`` and
     ``radius_padded(eps)`` (see nn.py), or ``scipy.spatial.cKDTree.query_ball_point``.
     """
-    # TODO 3: write your code here (see README).
-    raise NotImplementedError("TODO 3")
+    p = np.asarray(xyz, np.float32).reshape(-1, 3)
+    selected = np.flatnonzero(np.asarray(mask, bool))
+    label = np.full(len(p), -1, np.int32)
+    if not len(selected):
+        return _finalize(label, min_cluster)
+    xy = p[selected, :2].astype(np.float64)
+    neighbours, neighbour_ok = Grid2D(xy[:, 0], xy[:, 1], cell=eps).radius_padded(eps)
+    counts = neighbour_ok.sum(axis=1)
+    core = counts >= min_pts
+    visited = np.zeros(len(selected), bool)
+    cluster = 0
+    for start in range(len(selected)):
+        if visited[start] or not core[start]:
+            continue
+        queue = deque([start])
+        visited[start] = True
+        label[selected[start]] = cluster
+        while queue:
+            i = queue.popleft()
+            for j in neighbours[i, neighbour_ok[i]]:
+                if label[selected[j]] < 0:
+                    label[selected[j]] = cluster
+                if core[j] and not visited[j]:
+                    visited[j] = True
+                    queue.append(int(j))
+        cluster += 1
+    return _finalize(label, min_cluster)
 
 
 def fit_lshape(xs, ys, step=math.pi / 180, criterion="closeness", d0=0.01):
@@ -126,8 +152,31 @@ def fit_lshape(xs, ys, step=math.pi / 180, criterion="closeness", d0=0.01):
     Returns:
         ``{x, y, len, wid, yaw, score}`` (floats).
     """
-    # TODO 4: write your code here (see README).
-    raise NotImplementedError("TODO 4")
+    xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+    angles = np.arange(round((math.pi / 2) / step)) * step
+    c, s = np.cos(angles)[:, None], np.sin(angles)[:, None]
+    c1, c2 = c * xs + s * ys, -s * xs + c * ys
+    lo1, hi1 = c1.min(axis=1), c1.max(axis=1)
+    lo2, hi2 = c2.min(axis=1), c2.max(axis=1)
+    if criterion == "area":
+        scores = -(hi1 - lo1) * (hi2 - lo2)
+    else:
+        d1 = np.minimum(hi1[:, None] - c1, c1 - lo1[:, None])
+        d2 = np.minimum(hi2[:, None] - c2, c2 - lo2[:, None])
+        scores = np.sum(1 / np.maximum(np.minimum(d1, d2), d0), axis=1)
+    k = int(np.argmax(scores))
+    score, yaw = float(scores[k]), float(angles[k])
+    lo1, hi1, lo2, hi2 = lo1[k], hi1[k], lo2[k], hi2[k]
+    c, s = math.cos(yaw), math.sin(yaw)
+    m1, m2 = (lo1 + hi1) / 2, (lo2 + hi2) / 2
+    x, y = c * m1 - s * m2, s * m1 + c * m2
+    length, width = hi1 - lo1, hi2 - lo2
+    if width > length:
+        length, width = width, length
+        yaw += math.pi / 2
+    if yaw > math.pi / 2:
+        yaw -= math.pi
+    return {"x": float(x), "y": float(y), "len": float(length), "wid": float(width), "yaw": float(yaw), "score": float(score)}
 
 
 def fit_aabb(xs, ys):
@@ -159,8 +208,25 @@ def _clip(subject, clip):
     intersection point whenever a polygon edge crosses the clip edge. Returns the list of
     vertices of the intersection (may be empty).
     """
-    # TODO 5: write your code here (see README).
-    raise NotImplementedError("TODO 5")
+    polygon = list(subject)
+    for a, b in zip(clip, clip[1:] + clip[:1]):
+        if not polygon:
+            break
+        def side(p):
+            return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        result = []
+        prev = polygon[-1]
+        prev_d = side(prev)
+        for cur in polygon:
+            cur_d = side(cur)
+            if (prev_d >= 0) != (cur_d >= 0):
+                t = prev_d / (prev_d - cur_d)
+                result.append((prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])))
+            if cur_d >= 0:
+                result.append(cur)
+            prev, prev_d = cur, cur_d
+        polygon = result
+    return polygon
 
 
 def iou_bev(a, b) -> float:
@@ -170,8 +236,12 @@ def iou_bev(a, b) -> float:
     shoelace formula (0 if fewer than 3 vertices); ``IoU = inter / (area_a + area_b - inter)``.
     Optional speed-up: return 0 early when the centres are far apart.
     """
-    # TODO 5: write your code here (see README).
-    raise NotImplementedError("TODO 5")
+    polygon = _clip(bev_corners(a), bev_corners(b))
+    if len(polygon) < 3:
+        return 0.0
+    inter = abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1]))) / 2
+    union = a["len"] * a["wid"] + b["len"] * b["wid"] - inter
+    return float(inter / union) if union > 0 else 0.0
 
 
 def points_in_box(xyz, b, margin=0.0):
@@ -293,8 +363,24 @@ def evaluate_detections(dets, gts, max_dist=2.0, min_iou=0.0, max_range=math.inf
     Returns:
         ``{"tp", "fp", "fn", "precision", "recall", "mean_iou"}``.
     """
-    # TODO 6: write your code here (see README).
-    raise NotImplementedError("TODO 6")
+    D = [(i, b) for i, b in enumerate(dets) if math.hypot(b["x"], b["y"]) <= max_range]
+    G = [(i, b) for i, b in enumerate(gts) if math.hypot(b["x"], b["y"]) <= max_range]
+    cost = []
+    for _, d in D:
+        row = []
+        for _, g in G:
+            distance = math.hypot(d["x"] - g["x"], d["y"] - g["y"])
+            row.append(distance if distance <= max_dist and (min_iou <= 0 or iou_bev(d, g) >= min_iou) else math.inf)
+        cost.append(row)
+    pairs = hungarian(cost)["pairs"]
+    tp = [{"det": D[i][0], "gt": G[j][0], "iou": iou_bev(D[i][1], G[j][1]), "dist": cost[i][j]} for i, j in pairs]
+    matched_d, matched_g = {i for i, _ in pairs}, {j for _, j in pairs}
+    fp = [original for i, (original, _) in enumerate(D) if i not in matched_d]
+    fn = [original for j, (original, _) in enumerate(G) if j not in matched_g]
+    return {"tp": tp, "fp": fp, "fn": fn,
+            "precision": len(tp) / (len(tp) + len(fp)) if tp or fp else 0.0,
+            "recall": len(tp) / (len(tp) + len(fn)) if tp or fn else 0.0,
+            "mean_iou": float(np.mean([m["iou"] for m in tp])) if tp else 0.0}
 
 
 def visible_labels(xyz, labels, min_points=5):

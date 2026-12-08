@@ -108,8 +108,43 @@ def ransac_ground(xyz, iters: int = 100, dist: float = 0.15, seed=1, max_range: 
     Returns:
         dict ``{normal [a, b, c], d, inliers (count of best RANSAC plane), candidates (m), height (n,) float32}``.
     """
-    # TODO 2: write your code here (see README).
-    raise NotImplementedError("TODO 2")
+    p = np.asarray(xyz, np.float32).reshape(-1, 3).astype(np.float64)
+    near = p[p[:, 0] ** 2 + p[:, 1] ** 2 <= max_range ** 2]
+    stride = max(1, len(near) // sample)
+    cand = near[::stride]
+    m = len(cand)
+    rng = np.random.default_rng(seed)
+    best, best_count = None, 0
+    for _ in range(iters if m >= 3 else 0):
+        i = rng.choice(m, 3, replace=False)
+        normal = np.cross(cand[i[1]] - cand[i[0]], cand[i[2]] - cand[i[0]])
+        norm = np.linalg.norm(normal)
+        if norm < 1e-9:
+            continue
+        normal /= norm
+        if normal[2] < 0:
+            normal = -normal
+        if normal[2] < min_normal_z:
+            continue
+        d = -float(normal @ cand[i[0]])
+        count = int(np.count_nonzero(np.abs(cand @ normal + d) <= dist))
+        if count > best_count:
+            best_count, best = count, (normal.copy(), d)
+    if best is None:
+        z0 = float(np.percentile(cand[:, 2], 5)) if m else 0.0
+        best = (np.array([0.0, 0.0, 1.0]), -z0)
+    normal, d = best
+    inliers = np.abs(cand @ normal + d) <= dist
+    if inliers.sum() >= 3:
+        q = cand[inliers]
+        A = np.column_stack((q[:, 0], q[:, 1], np.ones(len(q))))
+        slope, *_ = np.linalg.lstsq(A, q[:, 2], rcond=None)
+        refined = np.array([-slope[0], -slope[1], 1.0])
+        refined /= np.linalg.norm(refined)
+        if refined[2] >= min_normal_z:
+            normal, d = refined, -float(slope[2]) * float(refined[2])
+    height = (p @ normal + d).astype(np.float32)
+    return {"normal": normal.tolist(), "d": float(d), "inliers": best_count, "candidates": m, "height": height}
 
 
 def plane_z(g, x, y):
